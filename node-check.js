@@ -11,8 +11,10 @@ try {
   }
 } catch (_) {}
 
-const UA =
+const MOBILE_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+const DESKTOP_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 const BLOCKED_AI_REGIONS = new Set(['CN', 'HK', 'MO', 'RU', 'BY', 'IR', 'KP', 'SY', 'CU']);
 
@@ -22,12 +24,13 @@ function httpGet(url, headers) {
       {
         url: url,
         timeout: 10,
-        headers: Object.assign({ 'User-Agent': UA }, headers || {}),
+        headers: Object.assign({ 'User-Agent': MOBILE_UA }, headers || {}),
       },
       function (error, response, data) {
         resolve({
           error: error ? String(error) : '',
           status: response ? response.status || response.statusCode || 0 : 0,
+          headers: response && response.headers ? response.headers : {},
           data: typeof data === 'string' ? data : '',
         });
       }
@@ -82,27 +85,53 @@ async function checkClaude() {
 }
 
 async function checkGemini() {
-  const res = await httpGet('https://gemini.google.com/app');
-  if (res.status === 0) return 'Gemini ❌';
-  if (res.data.indexOf('45631641,null,true') !== -1) return 'Gemini ✅';
-  if (res.status === 200) return 'Gemini ⚠️';
-  return 'Gemini ❌';
+  const res = await httpGet('https://gemini.google.com/app', {
+    'User-Agent': DESKTOP_UA,
+    'Accept-Language': 'en-US,en;q=0.9',
+  });
+  if (res.status === 0 || !res.data) return 'Gemini ❌';
+  if (
+    res.data.indexOf('not available in your country') !== -1 ||
+    res.data.indexOf('supported countries') !== -1 ||
+    res.data.indexOf('gemini.google.com/faq') !== -1
+  ) {
+    return 'Gemini ❌';
+  }
+  const regionMatch = res.data.match(/,2,1,200,"([A-Z]{3})"/);
+  if (res.data.indexOf('45631641,null,true') !== -1) {
+    return regionMatch ? 'Gemini ✅(' + regionMatch[1] + ')' : 'Gemini ✅';
+  }
+  if (res.status === 200 && res.data.indexOf('WIZ_global_data') !== -1) {
+    return 'Gemini ✅';
+  }
+  return 'Gemini ⚠️';
 }
 
 async function checkNetflix() {
-  const full = await httpGet('https://www.netflix.com/title/70143836');
+  const full = await httpGet('https://www.netflix.com/title/70143836', { 'User-Agent': DESKTOP_UA });
   if (full.status === 200) return 'NF ✅全解';
-  const original = await httpGet('https://www.netflix.com/title/81280792');
+  const original = await httpGet('https://www.netflix.com/title/81280792', { 'User-Agent': DESKTOP_UA });
   if (original.status === 200) return 'NF ⭕自制';
   return 'NF ❌';
 }
 
 async function checkYouTube() {
-  const res = await httpGet('https://www.youtube.com/premium', { 'Accept-Language': 'en-US' });
+  const res = await httpGet('https://www.youtube.com/premium', {
+    'User-Agent': DESKTOP_UA,
+    'Accept-Language': 'en-US,en;q=0.9',
+    Cookie: 'CONSENT=YES+cb.20210328-17-p0.en+FX+100; PREF=f4=4000000&hl=en',
+  });
   if (res.status !== 200 || !res.data) return 'YT ❌';
-  if (res.data.indexOf('Premium is not available in your country') !== -1) return 'YT ❌';
-  const match = res.data.match(/"countryCode":"([A-Z]{2})"/);
-  return match ? 'YT ✅(' + match[1] + ')' : 'YT ✅';
+  if (
+    res.data.indexOf('Premium is not available in your country') !== -1 ||
+    res.data.indexOf('YouTube Premium is not available') !== -1
+  ) {
+    return 'YT ❌(锁区)';
+  }
+  const m =
+    res.data.match(/"countryCode":"([A-Z]{2})"/) ||
+    res.data.match(/"INNERTUBE_CONTEXT_GL":"([A-Z]{2})"/);
+  return m ? 'YT ✅(' + m[1] + ')' : 'YT ✅';
 }
 
 (async function () {
@@ -110,21 +139,14 @@ async function checkYouTube() {
   let title = '节点体检完成';
   let url = undefined;
 
-  const jobs = [];
-  if (args.check_ip) jobs.push(checkIP());
-  else jobs.push(Promise.resolve(null));
-
-  if (args.check_ai) {
-    jobs.push(checkChatGPT(), checkClaude(), checkGemini());
-  } else {
-    jobs.push(Promise.resolve(null), Promise.resolve(null), Promise.resolve(null));
-  }
-
-  if (args.check_stream) {
-    jobs.push(checkNetflix(), checkYouTube());
-  } else {
-    jobs.push(Promise.resolve(null), Promise.resolve(null));
-  }
+  const jobs = [
+    args.check_ip ? checkIP() : Promise.resolve(null),
+    args.check_ai ? checkChatGPT() : Promise.resolve(null),
+    args.check_ai ? checkClaude() : Promise.resolve(null),
+    args.check_ai ? checkGemini() : Promise.resolve(null),
+    args.check_stream ? checkNetflix() : Promise.resolve(null),
+    args.check_stream ? checkYouTube() : Promise.resolve(null),
+  ];
 
   const results = await Promise.all(jobs);
   const ip = results[0];
