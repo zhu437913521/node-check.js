@@ -1,4 +1,4 @@
-# node-check.js
+
 const DEFAULT_ARGS = {
   check_ip: true,
   check_ai: true,
